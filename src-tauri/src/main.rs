@@ -41,6 +41,7 @@ fn lancer() -> Result<(), String> {
                 let _ = fenetre.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let emplacement = emplacement(app.path())?;
             app.manage(demarrer_moteur(emplacement));

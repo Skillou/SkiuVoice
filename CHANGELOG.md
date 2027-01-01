@@ -1,5 +1,12 @@
 # Nouveautés
 
+## 0.3.0
+
+- Mises à jour automatiques : l'application annonce les nouvelles versions et les installe en un clic.
+- Réglages : numéro de version, bouton « Vérifier », et recherche automatique que tu peux couper.
+
+Cette version s'installe encore à la main. Les suivantes arriveront directement dans l'application.
+
 ## 0.2.0
 
 ### Tes sons

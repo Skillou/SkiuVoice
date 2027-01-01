@@ -14,6 +14,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Clé de signature présente
+        shell: bash
+        env:
+          CLE: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          MOT_DE_PASSE: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$CLE" ] || [ -z "$MOT_DE_PASSE" ]; then
+            echo "::error::Ajoute TAURI_SIGNING_PRIVATE_KEY et TAURI_SIGNING_PRIVATE_KEY_PASSWORD aux secrets du dépôt (voir README)."
+            exit 1
+          fi
       - uses: actions/setup-node@v6
         with:
           node-version: lts/*
@@ -32,7 +42,14 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
       - name: Installateur
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build
+      # `latest.json` est lu par les applications installées pour se mettre à jour.
+      - name: Fichier de mise à jour
+        shell: bash
+        run: node scripts/latest.mjs "$RUNNER_TEMP/notes.md"
       - name: Publier
         shell: bash
         env:
@@ -41,6 +58,6 @@ jobs:
           cd src-tauri/target/release/bundle/nsis
           installateur="SkiuVoice_${GITHUB_REF_NAME#v}_x64-setup.exe"
           sha256sum "$installateur" > "$installateur.sha256"
-          gh release create "$GITHUB_REF_NAME" "$installateur" "$installateur.sha256" \
+          gh release create "$GITHUB_REF_NAME" "$installateur" "$installateur.sha256" latest.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "SkiuVoice $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"

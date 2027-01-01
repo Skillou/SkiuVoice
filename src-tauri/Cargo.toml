@@ -1,6 +1,6 @@
 [package]
 name = "skiu-voice"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"
 description = "Soundboard pour Discord et les jeux, sous Windows"
@@ -25,6 +25,8 @@ symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "w
 # Fenêtre et interface web, comme Skiu Vibrance.
 tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
+# Mises à jour signées, depuis les releases GitHub.
+tauri-plugin-updater = "2"
 # Raccourcis clavier globaux.
 windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
 

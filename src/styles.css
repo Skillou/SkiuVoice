@@ -113,6 +113,12 @@ input::placeholder { color: var(--text2); opacity: 1; }
 .notice > div { flex: 1; } .notice .btn { flex: none; align-self: center; background: var(--text); color: var(--boitier); }
 .notice p, .notice ul { color: var(--text2); font-size: 13px; } .notice ul { padding-left: 16px; }
 
+.notice .boutons { flex: none; display: flex; gap: 8px; align-self: center; }
+.notice .btn.discret { background: none; color: var(--text); box-shadow: none; }
+.notice.info svg { color: var(--ok); }
+.notice summary { cursor: pointer; font-size: 13px; }
+.notes { max-height: 180px; overflow-y: auto; white-space: pre-line; margin-top: 6px; user-select: text; }
+
 /* Réglages */
 .settings { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; padding: 14px 8px; }
 .settings h2 { font-size: 22px; font-weight: 700; margin-bottom: 14px; }

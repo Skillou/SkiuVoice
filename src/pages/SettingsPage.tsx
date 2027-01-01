@@ -1,10 +1,11 @@
-import { Moon, Sun, SunMoon } from "lucide-react";
+import { Moon, RefreshCw, Sun, SunMoon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { api, win, type Direct, type Etat } from "../api";
 import { Meter } from "../components/Meter";
 import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
 import { prefs, type Theme } from "../lib/prefs";
+import type { Maj } from "../lib/useMaj";
 
 function Row({ title, desc, children }: { title: string; desc: ReactNode; children: ReactNode }) {
   return (
@@ -35,9 +36,10 @@ interface Props {
   setTheme: (t: Theme) => void;
   setVoix: (v: boolean) => void;
   setMicro: (id: string) => void;
+  maj: Maj;
 }
 
-export function SettingsPage({ etat, direct, theme, setTheme, setVoix, setMicro }: Props) {
+export function SettingsPage({ etat, direct, theme, setTheme, setVoix, setMicro, maj }: Props) {
   return (
     <div className="settings">
       <section>
@@ -85,6 +87,17 @@ export function SettingsPage({ etat, direct, theme, setTheme, setVoix, setMicro 
           desc="Reste visible par-dessus les jeux en fenêtré ou sans bordure."
           lire={prefs.premierPlan}
           changer={(v) => { prefs.setPremierPlan(v); win.premierPlan(v); }}
+        />
+        <Row title="Mises à jour" desc={maj.texte}>
+          <button className="btn" onClick={() => maj.verifier()} disabled={maj.occupe}>
+            <RefreshCw size={16} className={maj.etape === "verification" ? "spin" : ""} /> Vérifier
+          </button>
+        </Row>
+        <Option
+          title="Chercher les mises à jour tout seul"
+          desc="Au démarrage, puis toutes les 6 heures. Rien ne s'installe sans ton accord."
+          lire={prefs.majAuto}
+          changer={maj.setAuto}
         />
         <Row title="Apparence" desc="Auto suit le thème de Windows.">
           <Segmented<Theme>

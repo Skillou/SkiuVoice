@@ -31,6 +31,9 @@ export const prefs = {
   setEgaliser: ecrireOui("egaliser"),
   premierPlan: () => lireOui("premierPlan"),
   setPremierPlan: ecrireOui("premierPlan"),
+  /** Activée par défaut. */
+  majAuto: () => read("majAuto") !== "non",
+  setMajAuto: ecrireOui("majAuto"),
   micro: () => read("micro"),
   setMicro: (id: string) => localStorage.setItem("micro", id),
 };

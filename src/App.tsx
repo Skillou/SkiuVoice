@@ -1,8 +1,10 @@
 import { ArrowLeft, Headphones, Minus, Pause, Play, Plus, RefreshCw, Settings2, Square, TriangleAlert, Users, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, win, type Etat } from "./api";
+import { MajNotice } from "./components/MajNotice";
 import { Slider } from "./components/Slider";
 import { applyTheme, darkQuery, prefs, type Theme } from "./lib/prefs";
+import { useMaj } from "./lib/useMaj";
 import { useMoteur } from "./lib/useMoteur";
 import { PadsPage } from "./pages/PadsPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -31,6 +33,7 @@ const STATUTS: Record<Etat["connexion"], { lampe: string; titre: string }> = {
 
 export function App() {
   const { etat, direct, erreur } = useMoteur();
+  const maj = useMaj();
   const [reglages, setReglages] = useState(false);
   const [volume, setVolumeState] = useState(prefs.volume);
   const [volumeCasque, setVolumeCasqueState] = useState(prefs.volumeCasque);
@@ -109,6 +112,7 @@ export function App() {
       ) : (
         <>
           <main>
+            <MajNotice maj={maj} />
             {etat.connexion === "panne" && (
               <div className="notice bad" role="alert">
                 <TriangleAlert size={18} />
@@ -141,7 +145,7 @@ export function App() {
               </div>
             )}
             {reglages ? (
-              <SettingsPage etat={etat} direct={direct} theme={theme} setTheme={setTheme} setVoix={setVoix} setMicro={setMicro} />
+              <SettingsPage etat={etat} direct={direct} theme={theme} setTheme={setTheme} setVoix={setVoix} setMicro={setMicro} maj={maj} />
             ) : (
               <PadsPage etat={etat} lectures={lectures} />
             )}

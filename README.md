@@ -25,6 +25,10 @@ Il faut [Node.js](https://nodejs.org) et [Rust](https://rustup.rs).
 
 La liste des sons est enregistrée dans `%APPDATA%\fr.ceasolutions.skiuvoix\sons.json`.
 
+## Mises à jour
+
+L'application lit `latest.json` dans la dernière release et n'installe que des fichiers signés. La signature utilise la clé `~/.tauri/skiuvoice.key` et son mot de passe dans `skiuvoice.key.password`, à enregistrer dans les secrets du dépôt GitHub sous `TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. **Sauvegarde ces deux fichiers** : sans eux, impossible de publier une mise à jour acceptée par les versions déjà installées.
+
 ## Publier une version
 
 1. Change la version dans `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` et `src-tauri/tauri.conf.json`.
