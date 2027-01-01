@@ -1,0 +1,46 @@
+[package]
+name = "skiu-voice"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+description = "Modificateur de voix temps réel pour Windows"
+
+[dependencies]
+# Accès au micro et aux sorties (WASAPI sous Windows).
+# "realtime" donne aux threads audio une priorité élevée.
+cpal = { version = "0.18.2", features = ["realtime"] }
+libloading = "0.9.1"
+# Boîtes de dialogue de Windows (choix de fichiers).
+rfd = { version = "0.17.2", default-features = false }
+# File d'attente sans verrou entre le micro et la sortie.
+rtrb = "0.4.1"
+# Conversion de fréquence et compensation de la dérive d'horloge.
+rubato = { version = "5.2.0", default-features = false }
+# Échanges avec l'interface.
+serde = { version = "1.0.230", features = ["derive"] }
+# Ordre et volume des sons.
+serde_json = "1"
+# Décodage des fichiers audio du soundboard.
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "wav", "pcm", "flac", "ogg", "vorbis", "aac", "isomp4"] }
+# Fenêtre et interface web, comme Skiu Vibrance.
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+# Raccourcis clavier globaux et Corbeille.
+windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# Sans optimisation, le traitement audio et les tests seraient beaucoup trop lents.
+[profile.dev]
+opt-level = 3
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
