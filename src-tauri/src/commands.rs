@@ -1,7 +1,8 @@
 //! Commandes appelées par l'interface. Elles ne touchent jamais au son directement :
 //! elles lisent `Etat` et envoient des `Action` au moteur.
 
-use std::path::PathBuf;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -12,11 +13,11 @@ use tauri::State;
 
 use crate::audio::buffers::Mesures;
 use crate::audio::sounds::EXTENSIONS;
+use crate::bibliotheque::{Fiche, Raccourci, Reglage};
 use crate::engine::{Action, Connexion, Partage};
 use crate::voicemeeter::Routage;
 
 pub struct Pont {
-    dossier: PathBuf,
     partage: Partage,
     mesures: Arc<Mesures>,
     actions: Sender<Action>,
@@ -26,14 +27,12 @@ pub struct Pont {
 
 impl Pont {
     pub fn new(
-        dossier: PathBuf,
         partage: Partage,
         mesures: Arc<Mesures>,
         actions: Sender<Action>,
         voicemeeter: Sender<()>,
     ) -> Self {
         Self {
-            dossier,
             partage,
             mesures,
             actions,
@@ -55,11 +54,16 @@ pub struct VueMicro {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VueSon {
-    nom: String,
-    fichier: String,
-    volume: f32,
+    #[serde(flatten)]
+    fiche: Fiche,
+    /// Nom du fichier sans extension, affiché si aucun nom n'a été choisi.
+    nom_fichier: String,
+    /// Durée du fichier entier.
     secondes: f64,
+    /// Windows a refusé le raccourci personnalisé.
+    raccourci_refuse: bool,
 }
 
 /// Ce qui change rarement. Relu par l'interface quand `revision` change.
@@ -79,10 +83,11 @@ pub struct VueEtat {
     casque: Option<String>,
     casque_erreur: Option<String>,
     sons: Vec<VueSon>,
+    pause: bool,
     chargement: bool,
     erreurs: Vec<String>,
+    illisibles: Vec<String>,
     raccourcis_pris: Vec<usize>,
-    dossier: String,
     formats: &'static [&'static str],
 }
 
@@ -148,17 +153,23 @@ pub fn etat(pont: State<Pont>) -> VueEtat {
         sons: etat
             .sons
             .iter()
-            .map(|s| VueSon {
-                nom: s.nom.clone(),
-                fichier: s.fichier.clone(),
-                volume: s.volume(),
-                secondes: s.secondes(),
+            .zip(etat.fiches.iter())
+            .map(|(son, fiche)| VueSon {
+                fiche: fiche.clone(),
+                nom_fichier: Path::new(&son.fichier)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                secondes: son.secondes(),
+                raccourci_refuse: etat.raccourcis_refuses.contains(&son.fichier),
             })
             .collect(),
+        pause: etat.pause,
         chargement: etat.chargement,
         erreurs: etat.erreurs,
+        illisibles: etat.illisibles,
         raccourcis_pris: etat.raccourcis_pris,
-        dossier: pont.dossier.display().to_string(),
         formats: &EXTENSIONS,
     }
 }
@@ -204,12 +215,43 @@ pub fn volume_casque(pont: State<Pont>, valeur: f32) {
     }
 }
 
-/// `valeur` : 1 pour le volume d'origine.
+/// Joue un son dans le casque seulement.
 #[tauri::command]
-pub fn volume_son(pont: State<Pont>, fichier: String, valeur: f32) {
-    if valeur.is_finite() {
-        pont.envoyer(Action::VolumeSon(fichier, valeur));
+pub fn ecouter(pont: State<Pont>, fichier: String) {
+    pont.envoyer(Action::Ecouter(fichier));
+}
+
+#[tauri::command]
+pub fn pause(pont: State<Pont>) {
+    pont.envoyer(Action::Pause);
+}
+
+#[tauri::command]
+pub fn superposer(pont: State<Pont>, active: bool) {
+    pont.envoyer(Action::Superposer(active));
+}
+
+#[tauri::command]
+pub fn egaliser(pont: State<Pont>, active: bool) {
+    pont.envoyer(Action::Egaliser(active));
+}
+
+#[tauri::command]
+pub fn regler_son(pont: State<Pont>, fichier: String, reglage: Reglage) {
+    pont.envoyer(Action::Regler(fichier, reglage));
+}
+
+#[tauri::command]
+pub fn definir_raccourci(
+    pont: State<Pont>,
+    fichier: String,
+    raccourci: Option<Raccourci>,
+) -> Result<(), String> {
+    if let Some(r) = &raccourci {
+        r.verifier()?;
     }
+    pont.envoyer(Action::DefinirRaccourci(fichier, raccourci));
+    Ok(())
 }
 
 #[tauri::command]
@@ -218,8 +260,8 @@ pub fn placer(pont: State<Pont>, fichier: String, rang: usize) {
 }
 
 #[tauri::command]
-pub fn supprimer(pont: State<Pont>, fichier: String) {
-    pont.envoyer(Action::Supprimer(fichier));
+pub fn retirer(pont: State<Pont>, fichier: String) {
+    pont.envoyer(Action::Retirer(fichier));
 }
 
 /// Envoyer aussi le micro, ou seulement les sons.
@@ -271,10 +313,25 @@ pub fn ajouter(pont: State<Pont>) {
 }
 
 #[tauri::command]
-pub fn ouvrir_dossier(pont: State<Pont>) -> Result<(), String> {
+pub fn retirer_illisibles(pont: State<Pont>) {
+    pont.envoyer(Action::RetirerIllisibles);
+}
+
+#[tauri::command]
+pub fn masquer_erreurs(pont: State<Pont>) {
+    pont.envoyer(Action::MasquerErreurs);
+}
+
+/// Montre le fichier d'un son dans l'Explorateur.
+#[tauri::command]
+pub fn montrer(pont: State<Pont>, fichier: String) -> Result<(), String> {
+    if !pont.partage.sons().1.iter().any(|s| s.fichier == fichier) {
+        return Err("son inconnu".to_string());
+    }
+    // L'Explorateur veut des guillemets autour du chemin seul. Un chemin ne peut pas en contenir.
     Command::new("explorer")
-        .arg(&pont.dossier)
+        .raw_arg(format!("/select,\"{fichier}\""))
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Impossible d'ouvrir le dossier : {e}"))
+        .map_err(|e| format!("Impossible d'ouvrir l'Explorateur : {e}"))
 }

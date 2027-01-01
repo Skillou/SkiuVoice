@@ -1,10 +1,10 @@
-import { FolderOpen, Moon, Sun, SunMoon } from "lucide-react";
-import type { ReactNode } from "react";
-import { api, type Direct, type Etat } from "../api";
+import { Moon, Sun, SunMoon } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { api, win, type Direct, type Etat } from "../api";
 import { Meter } from "../components/Meter";
 import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
-import type { Theme } from "../lib/prefs";
+import { prefs, type Theme } from "../lib/prefs";
 
 function Row({ title, desc, children }: { title: string; desc: ReactNode; children: ReactNode }) {
   return (
@@ -15,6 +15,16 @@ function Row({ title, desc, children }: { title: string; desc: ReactNode; childr
       </div>
       <div className="row-ctl">{children}</div>
     </div>
+  );
+}
+
+/** Réglage oui/non gardé dans les préférences et transmis aussitôt. */
+function Option({ title, desc, lire, changer }: { title: string; desc: string; lire: () => boolean; changer: (v: boolean) => void }) {
+  const [on, setOn] = useState(lire);
+  return (
+    <Row title={title} desc={desc}>
+      <Switch on={on} onChange={(v) => { setOn(v); changer(v); }} label={title} />
+    </Row>
   );
 }
 
@@ -58,6 +68,24 @@ export function SettingsPage({ etat, direct, theme, setTheme, setVoix, setMicro 
             <p>Coupures : {direct.coupures}, sauts : {direct.sauts}, retard ajouté : {direct.reserveMs} ms</p>
           </div>
         )}
+        <Option
+          title="Superposer les sons"
+          desc="Jusqu'à 8 sons en même temps. Sinon, chaque son remplace le précédent."
+          lire={prefs.superposer}
+          changer={(v) => { prefs.setSuperposer(v); api.superposer(v); }}
+        />
+        <Option
+          title="Égaliser le volume des sons"
+          desc="Rapproche les sons trop forts ou trop faibles, en plus du volume de chacun."
+          lire={prefs.egaliser}
+          changer={(v) => { prefs.setEgaliser(v); api.egaliser(v); }}
+        />
+        <Option
+          title="Garder la fenêtre au premier plan"
+          desc="Reste visible par-dessus les jeux en fenêtré ou sans bordure."
+          lire={prefs.premierPlan}
+          changer={(v) => { prefs.setPremierPlan(v); win.premierPlan(v); }}
+        />
         <Row title="Apparence" desc="Auto suit le thème de Windows.">
           <Segmented<Theme>
             label="Apparence"
@@ -70,10 +98,8 @@ export function SettingsPage({ etat, direct, theme, setTheme, setVoix, setMicro 
             ]}
           />
         </Row>
-        <Row title="Dossier des sons" desc={<span className="path">{etat.dossier}</span>}>
-          <button className="btn" onClick={api.ouvrirDossier}><FolderOpen size={16} /> Ouvrir</button>
-        </Row>
-        <Row title="Raccourcis, même en jeu" desc="Alt+1 à Alt+9 jouent les 9 premiers pads, ou arrêtent celui en cours. Alt+0 arrête tout. Clic droit sur un pad pour changer sa touche.">{null}</Row>
+        <Row title="Tes fichiers" desc="Les sons sont lus là où ils se trouvent, sans copie. Un fichier supprimé, déplacé ou renommé quitte son pad.">{null}</Row>
+        <Row title="Raccourcis, même en jeu" desc="Alt+1 à Alt+9 jouent les 9 premiers pads, ou arrêtent celui en cours. Alt+0 arrête tout. Clic droit sur un pad pour choisir un autre raccourci.">{null}</Row>
         <Row title="Pertes signalées par Windows" desc="Depuis le lancement. Quelques-unes au démarrage sont normales.">{direct.pertes}</Row>
       </section>
     </div>

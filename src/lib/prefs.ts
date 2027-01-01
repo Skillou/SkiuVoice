@@ -7,6 +7,9 @@ const lireVolume = (texte: string | null) => {
   return v >= 0 && v <= 100 ? v : VOLUME_DEFAUT;
 };
 
+const lireOui = (key: string) => read(key) === "oui";
+const ecrireOui = (key: string) => (v: boolean) => localStorage.setItem(key, v ? "oui" : "non");
+
 /** Préférences gardées d'un lancement à l'autre. */
 export const prefs = {
   theme: (): Theme => {
@@ -20,8 +23,14 @@ export const prefs = {
   volumeCasque: () => lireVolume(read("volumeCasque") ?? read("volume")),
   setVolumeCasque: (v: number) => localStorage.setItem("volumeCasque", String(v)),
   /** Coupée par défaut : seuls les sons sont envoyés. */
-  voix: () => read("voix") === "oui",
-  setVoix: (v: boolean) => localStorage.setItem("voix", v ? "oui" : "non"),
+  voix: () => lireOui("voix"),
+  setVoix: ecrireOui("voix"),
+  superposer: () => lireOui("superposer"),
+  setSuperposer: ecrireOui("superposer"),
+  egaliser: () => lireOui("egaliser"),
+  setEgaliser: ecrireOui("egaliser"),
+  premierPlan: () => lireOui("premierPlan"),
+  setPremierPlan: ecrireOui("premierPlan"),
   micro: () => read("micro"),
   setMicro: (id: string) => localStorage.setItem("micro", id),
 };

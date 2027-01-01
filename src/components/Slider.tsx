@@ -7,12 +7,14 @@ interface Props {
   onChange: (v: number) => void;
   orientation?: "vertical" | "horizontal";
   label: string;
+  /** Valeur lue par les lecteurs d'écran, sinon un pourcentage. */
+  texte?: string;
   disabled?: boolean;
   tone?: "accent" | "warm";
 }
 
 /** Slider personnalisé (pointeur + clavier), vertical façon console ou horizontal. */
-export function Slider({ value, min, max, onChange, orientation = "horizontal", label, disabled, tone = "accent" }: Props) {
+export function Slider({ value, min, max, onChange, orientation = "horizontal", label, texte, disabled, tone = "accent" }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const vertical = orientation === "vertical";
   const pct = max > min ? Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100)) : 0;
@@ -36,7 +38,7 @@ export function Slider({ value, min, max, onChange, orientation = "horizontal", 
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={value}
-      aria-valuetext={`${value} %`}
+      aria-valuetext={texte ?? `${value} %`}
       aria-disabled={disabled || undefined}
       aria-orientation={orientation}
       tabIndex={disabled ? -1 : 0}

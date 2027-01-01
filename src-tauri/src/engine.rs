@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -16,37 +16,54 @@ use crate::audio::devices::{self, Cable, Micro};
 use crate::audio::mixer::Ordre;
 use crate::audio::sounds::{self, Banque, Son};
 use crate::audio::streams::{self, Flux, Retour};
-use crate::corbeille;
-use crate::reglages::{Reglages, VOLUME_SON_MAX};
+use crate::bibliotheque::{self, Bibliotheque, Fiche, Raccourci, Reglage};
+use crate::controls::Clavier;
 use crate::voicemeeter::Routage;
 
 pub const VOLUME_DEPART: f32 = 0.5;
 const PAUSE_RECONNEXION: Duration = Duration::from_secs(2);
+const PERIODE_FICHIERS: Duration = Duration::from_millis(1500);
 /// Sans aucun son reçu ou demandé pendant ce délai, le flux est considéré comme bloqué.
 const DELAI_BLOCAGE: Duration = Duration::from_secs(3);
 
 pub enum Action {
-    /// Joue un son à la place de celui en cours, ou l'arrête si c'est déjà lui.
+    /// Joue un son, ou l'arrête s'il est déjà en cours.
     Jouer(usize),
+    JouerFichier(String),
+    /// Joue un son dans le casque seulement.
+    Ecouter(String),
     ToutArreter,
+    /// Met en pause ou reprend les sons en cours.
+    Pause,
+    /// Laisser plusieurs sons jouer ensemble.
+    Superposer(bool),
+    /// Donner à tous les sons une force comparable.
+    Egaliser(bool),
     /// Volume pour les autres (câble), de 0 à 1.
     Volume(f32),
     /// Volume pour l'utilisateur (casque), de 0 à 1.
     VolumeCasque(f32),
-    /// Volume propre à un fichier, 1 étant celui d'origine.
-    VolumeSon(String, f32),
+    Regler(String, Reglage),
+    DefinirRaccourci(String, Option<Raccourci>),
     /// Échange un fichier avec celui qui occupe ce rang, et donc ce raccourci.
     Placer(String, usize),
-    /// Met un fichier à la Corbeille.
-    Supprimer(String),
+    /// Enlève un son de la liste. Le fichier n'est pas touché.
+    Retirer(String),
+    /// Fichiers qui semblent avoir été supprimés du disque.
+    Disparus(Vec<String>),
+    /// Enlève de la liste les fichiers impossibles à charger.
+    RetirerIllisibles,
+    MasquerErreurs,
     /// Envoyer aussi le micro dans le câble, en plus des sons.
     Voix(bool),
     ChoisirMicro(DeviceId),
-    /// Copie des fichiers dans le dossier des sons, puis recharge.
+    /// Ajoute des fichiers, ou le contenu de dossiers, à la liste. Rien n'est copié.
     Importer(Vec<PathBuf>),
     Recharger,
     /// Raccourcis refusés par Windows (déjà pris par une autre application).
     RaccourcisPris(Vec<usize>),
+    /// Même chose pour les raccourcis personnalisés : fichiers concernés.
+    RaccourcisRefuses(Vec<String>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -72,10 +89,15 @@ pub struct Etat {
     /// Nom de la sortie où l'utilisateur entend les sons, ou raison de son absence.
     pub casque: Result<String, String>,
     pub sons: Banque,
+    /// Une par son, dans le même ordre.
+    pub fiches: Arc<Vec<Fiche>>,
+    pub pause: bool,
     pub chargement: bool,
-    /// Fichiers refusés lors du dernier chargement.
     pub erreurs: Vec<String>,
+    /// Sons de la liste dont le fichier n'a pas pu être chargé.
+    pub illisibles: Vec<String>,
     pub raccourcis_pris: Vec<usize>,
+    pub raccourcis_refuses: Vec<String>,
 }
 
 /// État partagé entre le moteur et l'interface.
@@ -94,9 +116,13 @@ impl Partage {
             routage: Routage::Inconnu,
             casque: Ok(String::new()),
             sons: Banque::default(),
+            fiches: Arc::default(),
+            pause: false,
             chargement: true,
             erreurs: Vec::new(),
+            illisibles: Vec::new(),
             raccourcis_pris: Vec::new(),
+            raccourcis_refuses: Vec::new(),
         })))
     }
 
@@ -141,15 +167,26 @@ enum Fin {
     Panne(&'static str),
 }
 
+/// Où trouver la liste des sons.
+pub struct Emplacement {
+    pub donnees: PathBuf,
+    /// Dossier où les premières versions copiaient les sons.
+    pub ancien: Option<PathBuf>,
+}
+
 pub struct Moteur {
     hote: Host,
-    dossier: PathBuf,
+    emplacement: Emplacement,
     partage: Partage,
     mesures: Arc<Mesures>,
     actions: Receiver<Action>,
+    clavier: Clavier,
     sons: Banque,
-    reglages: Reglages,
-    /// `reglages` a changé depuis le dernier enregistrement.
+    biblio: Bibliotheque,
+    pause: bool,
+    superposer: bool,
+    egaliser: bool,
+    /// `biblio` a changé depuis le dernier enregistrement.
     a_enregistrer: bool,
     volume: f32,
     volume_casque: f32,
@@ -161,19 +198,24 @@ pub struct Moteur {
 
 impl Moteur {
     pub fn new(
-        dossier: PathBuf,
+        emplacement: Emplacement,
         partage: Partage,
         mesures: Arc<Mesures>,
         actions: Receiver<Action>,
+        clavier: Clavier,
     ) -> Self {
         Self {
             hote: cpal::default_host(),
-            dossier,
+            emplacement,
             partage,
             mesures,
             actions,
+            clavier,
             sons: Banque::default(),
-            reglages: Reglages::default(),
+            biblio: Bibliotheque::default(),
+            pause: false,
+            superposer: false,
+            egaliser: false,
             a_enregistrer: false,
             volume: VOLUME_DEPART,
             volume_casque: VOLUME_DEPART,
@@ -186,12 +228,19 @@ impl Moteur {
     /// Tourne jusqu'à la fermeture de l'interface.
     pub fn lancer(mut self) {
         let mut erreurs = Vec::new();
-        match Reglages::lire(&self.dossier) {
-            Ok(reglages) => self.reglages = reglages,
+        match Bibliotheque::lire(&self.emplacement.donnees) {
+            Ok(Some(biblio)) => self.biblio = biblio,
+            Ok(None) => {
+                if let Some(ancien) = &self.emplacement.ancien {
+                    self.biblio = Bibliotheque::reprendre(ancien);
+                }
+            }
             Err(e) => erreurs.push(e),
         }
         self.charger(erreurs);
         loop {
+            // Rouvrir les flux arrête les sons en cours.
+            self.definir_pause(false);
             let fin = match self.connecter() {
                 Ok(mut flux) => {
                     self.partage.modifier().connexion = Connexion::Active;
@@ -263,20 +312,41 @@ impl Moteur {
         etat.micro = self.micro.clone();
     }
 
-    /// (Re)charge les sons du dossier. `erreurs` : messages à afficher en plus.
-    fn charger(&mut self, mut erreurs: Vec<String>) {
+    /// (Re)charge tous les sons de la liste. `erreurs` : messages à afficher.
+    fn charger(&mut self, erreurs: Vec<String>) {
         self.partage.modifier().chargement = true;
-        match sounds::charger_dossier(&self.dossier) {
-            Ok((mut sons, refuses)) => {
-                self.reglages.appliquer(&mut sons);
-                self.a_enregistrer = true;
-                self.sons = Arc::new(sons.into_iter().map(Arc::new).collect());
-                erreurs.extend(refuses);
+        let mut sons = Vec::new();
+        let mut illisibles = Vec::new();
+        self.biblio.sons.retain(|fiche| {
+            let chemin = Path::new(&fiche.fichier);
+            if bibliotheque::disparu(chemin) {
+                return false;
             }
-            Err(e) => erreurs.push(format!("dossier des sons illisible ({e})")),
-        }
+            match sounds::charger(&fiche.fichier) {
+                Ok(son) => sons.push(Arc::new(son)),
+                Err(e) => illisibles.push(format!("{} : {e}", sounds::nom_fichier(chemin))),
+            }
+            true
+        });
+        self.remplacer_sons(sons);
         let mut etat = self.partage.modifier();
-        etat.sons = Arc::clone(&self.sons);
+        etat.erreurs = erreurs;
+        etat.illisibles = illisibles;
+        etat.chargement = false;
+    }
+
+    fn importer(&mut self, chemins: Vec<PathBuf>) {
+        self.partage.modifier().chargement = true;
+        let mut sons = self.sons.to_vec();
+        let mut erreurs = Vec::new();
+        for chemin in bibliotheque::deplier(chemins) {
+            match ajouter(&mut self.biblio, &chemin) {
+                Ok(son) => sons.push(Arc::new(son)),
+                Err(e) => erreurs.push(format!("{} : {e}", sounds::nom_fichier(&chemin))),
+            }
+        }
+        self.remplacer_sons(sons);
+        let mut etat = self.partage.modifier();
         etat.erreurs = erreurs;
         etat.chargement = false;
     }
@@ -284,8 +354,54 @@ impl Moteur {
     /// Change la liste sans relire les fichiers.
     fn remplacer_sons(&mut self, sons: Vec<Arc<Son>>) {
         self.sons = Arc::new(sons);
+        self.appliquer_reglages();
+        self.definir_raccourcis();
+    }
+
+    fn retirer(&mut self, fichiers: &[String]) {
+        self.biblio.retirer(fichiers);
+        let mut sons = self.sons.to_vec();
+        sons.retain(|s| !fichiers.contains(&s.fichier));
+        self.remplacer_sons(sons);
+    }
+
+    /// Transmet les réglages de la liste aux sons et à l'interface.
+    fn appliquer_reglages(&mut self) {
+        let mut fiches = Vec::with_capacity(self.sons.len());
+        for son in self.sons.iter() {
+            let Some(fiche) = self.biblio.fiche(&son.fichier) else {
+                continue;
+            };
+            let r = &fiche.reglage;
+            let gain = if self.egaliser { son.egalisation } else { 1.0 };
+            son.definir_volume(r.volume * gain);
+            son.definir_partie(r.debut, r.fin, r.boucle);
+            fiches.push(fiche.clone());
+        }
         self.a_enregistrer = true;
-        self.partage.modifier().sons = Arc::clone(&self.sons);
+        let mut etat = self.partage.modifier();
+        etat.sons = Arc::clone(&self.sons);
+        etat.fiches = Arc::new(fiches);
+    }
+
+    fn definir_raccourcis(&self) {
+        let charges = self
+            .biblio
+            .sons
+            .iter()
+            .filter(|f| self.rang(&f.fichier).is_some());
+        self.clavier.definir(
+            charges
+                .filter_map(|f| Some((f.fichier.clone(), f.raccourci.clone()?)))
+                .collect(),
+        );
+    }
+
+    fn definir_pause(&mut self, pause: bool) {
+        if self.pause != pause {
+            self.pause = pause;
+            self.partage.modifier().pause = pause;
+        }
     }
 
     fn rang(&self, fichier: &str) -> Option<usize> {
@@ -298,8 +414,8 @@ impl Moteur {
             return;
         }
         self.a_enregistrer = false;
-        if let Err(e) = self.reglages.ecrire(&self.dossier) {
-            let message = format!("ordre et volumes non enregistrés ({e})");
+        if let Err(e) = self.biblio.ecrire(&self.emplacement.donnees) {
+            let message = format!("liste des sons non enregistrée ({e})");
             let mut etat = self.partage.modifier();
             if !etat.erreurs.contains(&message) {
                 etat.erreurs.push(message);
@@ -311,11 +427,48 @@ impl Moteur {
     fn traiter(&mut self, action: Action, flux: Option<(&mut Flux, &mut Casque)>) -> Option<Fin> {
         let ordre = match action {
             // Décidé ici pour que le câble et le casque reçoivent toujours le même ordre.
-            Action::Jouer(i) => match self.sons.get(i) {
-                Some(son) if son.progression().is_some() => Ordre::ToutArreter,
-                _ => Ordre::Jouer(i),
-            },
-            Action::ToutArreter => Ordre::ToutArreter,
+            Action::Jouer(i) => self.basculer(i)?,
+            Action::JouerFichier(fichier) => {
+                let i = self.rang(&fichier)?;
+                self.basculer(i)?
+            }
+            Action::Ecouter(fichier) => {
+                let son = self.rang(&fichier)?;
+                let (flux, casque) = flux?;
+                if self.pause {
+                    // Sinon la reprise ne se ferait plus que pour les autres.
+                    flux.ordonner(Ordre::ToutArreter);
+                    self.definir_pause(false);
+                }
+                if let Some(retour) = &mut casque.retour {
+                    retour.ordonner(Ordre::Jouer {
+                        son,
+                        superposer: false,
+                    });
+                }
+                return None;
+            }
+            Action::ToutArreter => {
+                self.definir_pause(false);
+                Ordre::ToutArreter
+            }
+            Action::Pause => {
+                let en_cours = self.sons.iter().any(|s| s.progression().is_some());
+                if flux.is_none() || !en_cours {
+                    return None;
+                }
+                self.definir_pause(!self.pause);
+                Ordre::Pause(self.pause)
+            }
+            Action::Superposer(active) => {
+                self.superposer = active;
+                return None;
+            }
+            Action::Egaliser(active) => {
+                self.egaliser = active;
+                self.appliquer_reglages();
+                return None;
+            }
             Action::Volume(v) => {
                 self.volume = v;
                 if let Some((flux, _)) = flux {
@@ -330,38 +483,52 @@ impl Moteur {
                 }
                 return None;
             }
-            Action::VolumeSon(fichier, volume) => {
-                let volume = volume.clamp(0.0, VOLUME_SON_MAX);
-                if let Some(i) = self.rang(&fichier) {
-                    self.sons[i].definir_volume(volume);
-                    self.reglages.definir_volume(&fichier, volume);
-                    self.a_enregistrer = true;
-                    self.partage.modifier().sons = Arc::clone(&self.sons);
-                }
+            Action::Regler(fichier, reglage) => {
+                self.biblio.regler(&fichier, reglage);
+                self.appliquer_reglages();
+                return None;
+            }
+            Action::DefinirRaccourci(fichier, raccourci) => {
+                self.biblio.definir_raccourci(&fichier, raccourci);
+                self.appliquer_reglages();
+                self.definir_raccourcis();
                 return None;
             }
             Action::Placer(fichier, rang) => {
                 let origine = self.rang(&fichier)?;
                 let occupant = self.sons.get(rang)?.fichier.clone();
-                self.reglages.echanger(&fichier, &occupant);
+                self.biblio.echanger(&fichier, &occupant);
                 let mut sons = self.sons.to_vec();
                 sons.swap(origine, rang);
                 self.remplacer_sons(sons);
                 return Some(Fin::Relancer);
             }
-            Action::Supprimer(fichier) => {
-                // Seul un son de la liste peut être supprimé.
-                let rang = self.rang(&fichier)?;
-                if let Err(e) = corbeille::jeter(&self.dossier.join(&fichier)) {
-                    let mut etat = self.partage.modifier();
-                    etat.erreurs.push(format!("{fichier} : {e}"));
+            Action::Retirer(fichier) => {
+                self.rang(&fichier)?;
+                self.retirer(&[fichier]);
+                return Some(Fin::Relancer);
+            }
+            Action::Disparus(mut fichiers) => {
+                // Un fichier a pu revenir, ou être déjà retiré.
+                fichiers.retain(|f| self.rang(f).is_some() && bibliotheque::disparu(Path::new(f)));
+                if fichiers.is_empty() {
                     return None;
                 }
-                self.reglages.oublier(&fichier);
-                let mut sons = self.sons.to_vec();
-                sons.remove(rang);
-                self.remplacer_sons(sons);
+                self.retirer(&fichiers);
                 return Some(Fin::Relancer);
+            }
+            Action::RetirerIllisibles => {
+                let sons = Arc::clone(&self.sons);
+                self.biblio
+                    .sons
+                    .retain(|f| sons.iter().any(|s| s.fichier == f.fichier));
+                self.a_enregistrer = true;
+                self.partage.modifier().illisibles.clear();
+                return None;
+            }
+            Action::MasquerErreurs => {
+                self.partage.modifier().erreurs.clear();
+                return None;
             }
             Action::Voix(active) => {
                 if self.voix == active {
@@ -377,8 +544,7 @@ impl Moteur {
                 return self.voix.then_some(Fin::Relancer);
             }
             Action::Importer(fichiers) => {
-                let erreurs = importer(&fichiers, &self.dossier);
-                self.charger(erreurs);
+                self.importer(fichiers);
                 return Some(Fin::Relancer);
             }
             Action::Recharger => {
@@ -389,6 +555,14 @@ impl Moteur {
                 self.partage.modifier().raccourcis_pris = liste;
                 return None;
             }
+            Action::RaccourcisRefuses(liste) => {
+                let mut etat = self.partage.verrou();
+                if etat.raccourcis_refuses != liste {
+                    etat.raccourcis_refuses = liste;
+                    etat.revision += 1;
+                }
+                return None;
+            }
         };
         if let Some((flux, casque)) = flux {
             flux.ordonner(ordre);
@@ -397,6 +571,22 @@ impl Moteur {
             }
         }
         None
+    }
+
+    /// Ordre qui joue ce son, ou l'arrête s'il est en cours.
+    fn basculer(&mut self, rang: usize) -> Option<Ordre> {
+        if self.sons.get(rang)?.progression().is_some() {
+            if !self.superposer {
+                self.definir_pause(false);
+                return Some(Ordre::ToutArreter);
+            }
+            return Some(Ordre::Arreter(rang));
+        }
+        self.definir_pause(false);
+        Some(Ordre::Jouer {
+            son: rang,
+            superposer: self.superposer,
+        })
     }
 
     /// Attend avant une reconnexion, sans ignorer l'utilisateur.
@@ -493,42 +683,42 @@ struct Casque {
     dernier_essai: Option<Instant>,
 }
 
-/// Copie des fichiers dans le dossier des sons, sans jamais en écraser un.
-/// Renvoie les messages d'erreur.
-fn importer(fichiers: &[PathBuf], dossier: &Path) -> Vec<String> {
-    fichiers
-        .iter()
-        .filter_map(|source| {
-            let nom = source.file_name()?;
-            let raison = if !sounds::extension_connue(source) {
-                format!(
-                    "format non pris en charge (acceptés : {})",
-                    sounds::EXTENSIONS.join(", ")
-                )
-            } else {
-                match copier_sans_ecraser(source, &dossier.join(nom)) {
-                    Ok(()) => return None,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        "un son porte déjà ce nom".to_string()
-                    }
-                    Err(e) => format!("copie impossible ({e})"),
-                }
-            };
-            Some(format!("{} : {raison}", nom.to_string_lossy()))
-        })
-        .collect()
+/// Charge un fichier et l'inscrit dans la liste, sans le copier.
+fn ajouter(biblio: &mut Bibliotheque, chemin: &Path) -> Result<Son, String> {
+    if !sounds::extension_connue(chemin) {
+        let acceptes = sounds::EXTENSIONS.join(", ");
+        return Err(format!("format non pris en charge (acceptés : {acceptes})"));
+    }
+    let fichier = chemin.to_str().ok_or("nom de fichier non pris en charge")?;
+    if biblio.contient(fichier) {
+        return Err("déjà dans la liste".to_string());
+    }
+    let son = sounds::charger(fichier)?;
+    biblio.sons.push(Fiche::new(fichier.to_string()));
+    Ok(son)
 }
 
-fn copier_sans_ecraser(source: &Path, cible: &Path) -> std::io::Result<()> {
-    let mut lecture = std::fs::File::open(source)?;
-    let mut ecriture = std::fs::File::create_new(cible)?;
-    let resultat = std::io::copy(&mut lecture, &mut ecriture);
-    if resultat.is_err() {
-        // Copie incomplète, créée à l'instant par nous.
-        drop(ecriture);
-        let _ = std::fs::remove_file(cible);
+/// Prévient le moteur quand un fichier de la liste est supprimé du disque.
+/// À part, car un disque réseau lent ne doit pas retarder les sons.
+pub fn suivre_fichiers(partage: &Partage, envoi: &Sender<Action>) {
+    let mut suspects: Vec<String> = Vec::new();
+    loop {
+        std::thread::sleep(PERIODE_FICHIERS);
+        let (_, sons) = partage.sons();
+        let absents: Vec<String> = sons
+            .iter()
+            .filter(|s| bibliotheque::disparu(Path::new(&s.fichier)))
+            .map(|s| s.fichier.clone())
+            .collect();
+        // Certains logiciels suppriment puis recréent un fichier en l'enregistrant :
+        // il doit manquer deux fois de suite.
+        let (confirmes, nouveaux) = absents.into_iter().partition(|f| suspects.contains(f));
+        suspects = nouveaux;
+        let confirmes: Vec<String> = confirmes;
+        if !confirmes.is_empty() && envoi.send(Action::Disparus(confirmes)).is_err() {
+            return;
+        }
     }
-    resultat.map(|_| ())
 }
 
 #[cfg(test)]
@@ -536,24 +726,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn importe_sans_ecraser() {
+    fn ajoute_sans_copier_ni_doubler() {
         let base = std::env::temp_dir().join(format!("skiu-voice-import-{}", std::process::id()));
-        let dossier = base.join("sons");
-        std::fs::create_dir_all(&dossier).unwrap();
-        for (nom, contenu) in [("a.mp3", "nouveau"), ("b.mp3", "b"), ("c.txt", "c")] {
-            std::fs::write(base.join(nom), contenu).unwrap();
-        }
-        std::fs::write(dossier.join("a.mp3"), "ancien").unwrap();
-
-        let fichiers = ["a.mp3", "b.mp3", "c.txt"].map(|n| base.join(n));
-        let erreurs = importer(&fichiers, &dossier);
-        let ancien = std::fs::read_to_string(dossier.join("a.mp3")).unwrap();
-        let copie = std::fs::read_to_string(dossier.join("b.mp3")).unwrap();
-        let refuse = dossier.join("c.txt").exists();
+        std::fs::create_dir_all(&base).unwrap();
+        let wav = base.join("a.wav");
+        std::fs::write(&wav, sounds::tests::wav(48_000, 1)).unwrap();
+        std::fs::write(base.join("b.mp3"), "pas un mp3").unwrap();
+        let mut biblio = Bibliotheque::default();
+        let chemins = bibliotheque::deplier(vec![base.clone(), wav.clone(), base.join("c.txt")]);
+        let resultats: Vec<_> = chemins
+            .iter()
+            .map(|c| ajouter(&mut biblio, c).is_ok())
+            .collect();
+        let fichiers = std::fs::read_dir(&base).unwrap().count();
         std::fs::remove_dir_all(&base).unwrap();
 
-        assert_eq!((ancien.as_str(), copie.as_str()), ("ancien", "b"));
-        assert!(!refuse);
-        assert_eq!(erreurs.len(), 2, "{erreurs:?}");
+        assert_eq!(resultats, [true, false, false, false]);
+        assert_eq!(biblio.sons.len(), 1);
+        assert_eq!(Path::new(&biblio.sons[0].fichier), wav);
+        assert_eq!(fichiers, 2, "rien ne doit être copié");
     }
 }

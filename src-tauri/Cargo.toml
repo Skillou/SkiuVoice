@@ -1,9 +1,9 @@
 [package]
 name = "skiu-voice"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.96"
-description = "Modificateur de voix temps réel pour Windows"
+description = "Soundboard pour Discord et les jeux, sous Windows"
 
 [dependencies]
 # Accès au micro et aux sorties (WASAPI sous Windows).
@@ -25,8 +25,8 @@ symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "w
 # Fenêtre et interface web, comme Skiu Vibrance.
 tauri = { version = "2", features = [] }
 tauri-plugin-single-instance = "2"
-# Raccourcis clavier globaux et Corbeille.
-windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+# Raccourcis clavier globaux.
+windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
 
 [lints.clippy]
 unwrap_used = "deny"

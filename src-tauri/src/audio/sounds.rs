@@ -3,10 +3,9 @@
 //! Tout est décodé à l'avance : les callbacks audio n'ont plus qu'à lire la mémoire.
 
 use std::fs::File;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Async, FixedAsync, Resampler, SincInterpolationParameters, WindowFunction};
@@ -23,25 +22,32 @@ pub const EXTENSIONS: [&str; 6] = ["mp3", "wav", "ogg", "flac", "m4a", "aac"];
 const DUREE_MAX_MINUTES: usize = 10;
 
 pub struct Son {
-    /// Nom affiché, sans extension.
-    pub nom: String,
-    /// Nom du fichier : identifie le son dans le dossier.
+    /// Chemin complet du fichier : identifie le son.
     pub fichier: String,
     pub echantillons: Vec<f32>,
     /// Nombre d'échantillons déjà joués, 0 si le son est arrêté. Écrit par le mixeur.
     pub joues: AtomicU32,
-    /// Volume propre à ce son (bits d'un f32), lu en direct par les mixeurs.
+    /// Correction qui donne à tous les sons une force comparable.
+    pub egalisation: f32,
+    // Réglages lus en direct par les mixeurs.
+    /// Bits d'un f32.
     volume: AtomicU32,
+    boucle: AtomicBool,
+    debut: AtomicU32,
+    fin: AtomicU32,
 }
 
 impl Son {
-    pub fn new(nom: String, fichier: String, echantillons: Vec<f32>) -> Self {
+    pub fn new(fichier: String, echantillons: Vec<f32>) -> Self {
         Self {
-            nom,
             fichier,
-            echantillons,
             joues: AtomicU32::new(0),
+            egalisation: egalisation(&echantillons),
             volume: AtomicU32::new(1.0_f32.to_bits()),
+            boucle: AtomicBool::new(false),
+            debut: AtomicU32::new(0),
+            fin: AtomicU32::new(echantillons.len() as u32),
+            echantillons,
         }
     }
 
@@ -53,44 +59,84 @@ impl Son {
         self.volume.store(volume.to_bits(), Relaxed);
     }
 
+    /// Partie à jouer, en secondes, ramenée dans les limites du son.
+    pub fn definir_partie(&self, debut: f64, fin: Option<f64>, boucle: bool) {
+        let taille = self.echantillons.len();
+        let rang = |s: f64| (s * f64::from(FREQUENCE_INTERNE)).round() as usize;
+        let debut = rang(debut).min(taille.saturating_sub(1));
+        let fin = fin.map_or(taille, rang).min(taille).max(debut + 1);
+        self.debut.store(debut as u32, Relaxed);
+        self.fin.store(fin as u32, Relaxed);
+        self.boucle.store(boucle, Relaxed);
+    }
+
+    pub fn boucle(&self) -> bool {
+        self.boucle.load(Relaxed)
+    }
+
+    pub fn debut(&self) -> usize {
+        self.debut.load(Relaxed) as usize
+    }
+
+    pub fn fin(&self) -> usize {
+        self.fin.load(Relaxed) as usize
+    }
+
+    /// Durée du fichier entier.
     pub fn secondes(&self) -> f64 {
         self.echantillons.len() as f64 / f64::from(FREQUENCE_INTERNE)
     }
 
-    /// Avancement de la lecture, de 0 à 1, ou `None` si le son est arrêté.
+    /// Avancement dans la partie jouée, de 0 à 1, ou `None` si le son est arrêté.
     pub fn progression(&self) -> Option<f32> {
         match self.joues.load(Relaxed) {
             0 => None,
-            joues => Some(joues as f32 / self.echantillons.len() as f32),
+            joues => {
+                let taille = self.fin().saturating_sub(self.debut()).max(1);
+                Some((joues as f32 / taille as f32).min(1.0))
+            }
         }
     }
+}
+
+/// Gain qui amène la force moyenne du son, silences exclus, à un niveau commun,
+/// sans jamais le faire saturer.
+fn egalisation(echantillons: &[f32]) -> f32 {
+    const NIVEAU: f64 = 0.14;
+    const SILENCE: f32 = 0.01;
+    let (mut somme, mut nombre, mut crete) = (0.0_f64, 0_u32, 0.0_f32);
+    for e in echantillons
+        .iter()
+        .map(|e| e.abs())
+        .filter(|e| *e > SILENCE)
+    {
+        somme += f64::from(e) * f64::from(e);
+        nombre += 1;
+        crete = crete.max(e);
+    }
+    if nombre == 0 {
+        return 1.0;
+    }
+    let moyenne = (somme / f64::from(nombre)).sqrt();
+    ((NIVEAU / moyenne) as f32).clamp(0.2, 4.0).min(1.0 / crete)
 }
 
 /// Sons chargés, partagés avec les callbacks audio.
 pub type Banque = Arc<Vec<Arc<Son>>>;
 
-/// Charge les sons du dossier, triés par nom. Les fichiers illisibles sont renvoyés à
-/// part, sous forme de messages, sans empêcher les autres de marcher.
-pub fn charger_dossier(dossier: &Path) -> io::Result<(Vec<Son>, Vec<String>)> {
-    std::fs::create_dir_all(dossier)?;
-    let mut fichiers: Vec<PathBuf> = std::fs::read_dir(dossier)?
+/// Fichiers audio d'un dossier, sans ses sous-dossiers, triés par nom.
+pub fn lister(dossier: &Path) -> Vec<PathBuf> {
+    let mut fichiers: Vec<PathBuf> = std::fs::read_dir(dossier)
+        .into_iter()
+        .flatten()
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|f| f.is_file() && extension_connue(f))
         .collect();
     fichiers.sort_by_key(|f| f.to_string_lossy().to_lowercase());
-
-    let mut sons = Vec::new();
-    let mut erreurs = Vec::new();
-    for fichier in fichiers {
-        match charger(&fichier) {
-            Ok(son) => sons.push(son),
-            Err(e) => erreurs.push(format!("{} : {e}", nom_fichier(&fichier))),
-        }
-    }
-    Ok((sons, erreurs))
+    fichiers
 }
 
-fn nom_fichier(fichier: &Path) -> String {
+pub fn nom_fichier(fichier: &Path) -> String {
     fichier
         .file_name()
         .unwrap_or_default()
@@ -105,14 +151,9 @@ pub fn extension_connue(fichier: &Path) -> bool {
         .is_some_and(|e| EXTENSIONS.contains(&e.to_lowercase().as_str()))
 }
 
-fn charger(fichier: &Path) -> Result<Son, String> {
-    let (mono, frequence) = decoder(fichier)?;
-    let nom = fichier.file_stem().unwrap_or_default().to_string_lossy();
-    Ok(Son::new(
-        nom.into_owned(),
-        nom_fichier(fichier),
-        convertir(mono, frequence)?,
-    ))
+pub fn charger(fichier: &str) -> Result<Son, String> {
+    let (mono, frequence) = decoder(Path::new(fichier))?;
+    Ok(Son::new(fichier.to_string(), convertir(mono, frequence)?))
 }
 
 /// Décode un fichier en mono, à sa fréquence d'origine.
@@ -201,12 +242,12 @@ fn convertir(mono: Vec<f32>, frequence: u32) -> Result<Vec<f32>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::f64::consts::TAU;
 
     /// Fichier WAV 16 bits stéréo contenant un sinus de 440 Hz.
-    fn wav(frequence: u32, secondes: u32) -> Vec<u8> {
+    pub fn wav(frequence: u32, secondes: u32) -> Vec<u8> {
         let trames = frequence * secondes;
         let taille = trames * 4;
         let mut f = Vec::new();
@@ -232,6 +273,16 @@ mod tests {
     }
 
     #[test]
+    fn egalise_sans_saturer() {
+        assert!((egalisation(&[0.07; 100]) - 2.0).abs() < 1e-3);
+        assert!((egalisation(&[0.7; 100]) - 0.2).abs() < 1e-3);
+        assert_eq!(egalisation(&[0.0; 100]), 1.0);
+        let mut pic = [0.02; 1_000];
+        pic[0] = 0.8;
+        assert!(egalisation(&pic) * 0.8 <= 1.0);
+    }
+
+    #[test]
     fn charge_convertit_et_ignore_les_fichiers_casses() {
         let dossier = std::env::temp_dir().join(format!("skiu-voice-test-{}", std::process::id()));
         std::fs::create_dir_all(&dossier).unwrap();
@@ -239,13 +290,18 @@ mod tests {
         std::fs::write(dossier.join("A.WAV"), wav(48_000, 1)).unwrap();
         std::fs::write(dossier.join("casse.mp3"), b"pas un mp3").unwrap();
         std::fs::write(dossier.join("notes.txt"), b"rien").unwrap();
-        let resultat = charger_dossier(&dossier);
+        let fichiers = lister(&dossier);
+        let resultats: Vec<_> = fichiers
+            .iter()
+            .map(|f| charger(f.to_str().unwrap()))
+            .collect();
         std::fs::remove_dir_all(&dossier).unwrap();
 
-        let (sons, erreurs) = resultat.unwrap();
-        let noms: Vec<_> = sons.iter().map(|s| s.nom.as_str()).collect();
-        assert_eq!(noms, ["A", "b"]);
-        assert_eq!(erreurs.len(), 1, "{erreurs:?}");
+        let noms: Vec<_> = fichiers.iter().map(|f| nom_fichier(f)).collect();
+        assert_eq!(noms, ["A.WAV", "b.wav", "casse.mp3"]);
+        assert!(resultats[2].is_err());
+        let sons: Vec<_> = resultats.into_iter().flatten().collect();
+        assert_eq!(sons.len(), 2);
         assert!((sons[0].secondes() - 1.0).abs() < 0.001);
         assert!((sons[1].secondes() - 2.0).abs() < 0.001);
         for son in sons.iter() {

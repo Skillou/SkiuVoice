@@ -1,4 +1,4 @@
-import { ArrowLeft, FolderOpen, Headphones, Minus, Plus, RefreshCw, Settings2, Square, TriangleAlert, Users, X } from "lucide-react";
+import { ArrowLeft, Headphones, Minus, Pause, Play, Plus, RefreshCw, Settings2, Square, TriangleAlert, Users, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, win, type Etat } from "./api";
 import { Slider } from "./components/Slider";
@@ -148,6 +148,9 @@ export function App() {
           </main>
 
           <footer className="deck">
+            <button className="btn icon" onClick={api.pause} disabled={!enLecture} title={etat.pause ? "Reprendre" : "Pause"} aria-label={etat.pause ? "Reprendre" : "Pause"}>
+              {etat.pause ? <Play size={18} fill="currentColor" /> : <Pause size={18} fill="currentColor" />}
+            </button>
             <button className={`stop${enLecture ? " on" : ""}`} onClick={api.toutArreter} title="Alt+0">
               <Square size={15} fill="currentColor" /> Arrêter
             </button>
@@ -164,8 +167,7 @@ export function App() {
               </div>
             </div>
             <div className="deck-actions">
-              <button className="btn icon" onClick={api.ouvrirDossier} title="Ouvrir le dossier des sons" aria-label="Ouvrir le dossier des sons"><FolderOpen size={18} /></button>
-              <button className="btn icon" onClick={api.recharger} disabled={etat.chargement} title="Recharger les sons" aria-label="Recharger les sons">
+              <button className="btn icon" onClick={api.recharger} disabled={etat.chargement} title="Relire tous les fichiers" aria-label="Recharger les sons">
                 <RefreshCw size={18} className={etat.chargement ? "spin" : ""} />
               </button>
               <button className="btn" onClick={api.ajouter}><Plus size={18} /> Ajouter</button>
@@ -179,7 +181,7 @@ export function App() {
 
       {dropping && (
         <div className="drop-zone">
-          <strong>Dépose tes sons ici</strong>
+          <strong>Dépose tes sons ou un dossier ici</strong>
           <span>{etat?.formats.join(", ")}</span>
         </div>
       )}

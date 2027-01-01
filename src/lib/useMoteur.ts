@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Direct, type Etat } from "../api";
+import { api, win, type Direct, type Etat } from "../api";
 import { prefs } from "./prefs";
 
 const PERIODE_MS = 66;
@@ -45,6 +45,9 @@ export function useMoteur() {
     api.volume(prefs.volume());
     api.volumeCasque(prefs.volumeCasque());
     if (prefs.voix()) api.voix(true);
+    if (prefs.superposer()) api.superposer(true);
+    if (prefs.egaliser()) api.egaliser(true);
+    if (prefs.premierPlan()) win.premierPlan(true);
     tour();
     return () => {
       fini = true;
