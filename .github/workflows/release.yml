@@ -1,0 +1,46 @@
+name: Release
+
+# Pousser un tag `v1.2.3` (identique à la version de tauri.conf.json) teste
+# l'application, construit l'installateur Windows et publie la release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+          cache: npm
+      - name: Tag, versions et nouveautés
+        shell: bash
+        run: node scripts/version.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+      - run: npm ci
+      - run: npm run build
+      # Version fixée par rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Tests
+        working-directory: src-tauri
+        run: cargo test --locked
+      - name: Installateur
+        run: npm run tauri build
+      - name: Publier
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd src-tauri/target/release/bundle/nsis
+          installateur="SkiuVoice_${GITHUB_REF_NAME#v}_x64-setup.exe"
+          sha256sum "$installateur" > "$installateur.sha256"
+          gh release create "$GITHUB_REF_NAME" "$installateur" "$installateur.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "SkiuVoice $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"

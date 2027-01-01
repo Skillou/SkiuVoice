@@ -10,11 +10,23 @@ Soundboard pour Discord et les jeux, sous Windows. Les sons passent par un câbl
 - Superposition de 8 sons, pause, égalisation du volume, son au hasard, recherche.
 - Écoute d'un son dans ton casque seulement.
 
-## Installer depuis les sources
+## Installer
 
-Il faut [Node.js](https://nodejs.org), [Rust](https://rustup.rs) et un câble virtuel.
+Télécharge `SkiuVoice_…_x64-setup.exe` dans la [dernière version](https://github.com/Skillou/SkiuVoice/releases/latest). L'installateur n'est pas signé : si Windows affiche un avertissement, choisis « Informations complémentaires », puis « Exécuter quand même ».
+
+Il faut aussi un câble virtuel, [Voicemeeter](https://vb-audio.com/Voicemeeter/) ou [VB-CABLE](https://vb-audio.com/Cable/).
+
+## Compiler depuis les sources
+
+Il faut [Node.js](https://nodejs.org) et [Rust](https://rustup.rs).
 
 - `BUILD.bat` crée l'installateur dans `src-tauri\target\release\bundle\nsis`.
 - `DEV.bat` lance l'application en développement.
 
 La liste des sons est enregistrée dans `%APPDATA%\fr.ceasolutions.skiuvoix\sons.json`.
+
+## Publier une version
+
+1. Change la version dans `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` et `src-tauri/tauri.conf.json`.
+2. Décris-la dans `CHANGELOG.md`, puis vérifie avec `node scripts/version.mjs`.
+3. Pousse un tag `vX.Y.Z` : GitHub compile l'installateur et publie la release.
